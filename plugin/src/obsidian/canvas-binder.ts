@@ -163,6 +163,7 @@ export class CanvasViewBinding {
 			}),
 			patcher.patch(this.canvas, this.saveHooks()),
 		);
+		this.installWriteTracking();
 		this.installReadOnly();
 		this.installNodeLifecycle();
 		this.unsubs.push(this.sync.onChange((change) => this.onDocChange(change)));
@@ -171,6 +172,31 @@ export class CanvasViewBinding {
 		// Two panes showing the same canvas share one awareness: only the first draws and publishes the cursors.
 		if (this.primary && this.deps.settings().showCursors) this.installPresence();
 		void this.verifyOwnership();
+	}
+
+	/**
+	 * Obsidian writes an open canvas through `writeData`. Telling the sync which writes are the view's own lets it take in any
+	 * other change of the file (Obsidian updating the links of the canvas after a rename does not go through the view).
+	 */
+	private installWriteTracking(): void {
+		if (typeof (this.view as unknown as { writeData?: unknown }).writeData !== "function") return;
+		const owner = () => this;
+		this.sync.trackViewWrites();
+		this.unsubs.push(
+			getPatcher().patch(this.view, {
+				writeData(old: (...args: unknown[]) => unknown) {
+					return function (this: unknown, ...args: unknown[]) {
+						try {
+							const [file, data] = args as [{ path?: unknown } | null, unknown];
+							if (typeof data === "string" && file?.path === owner().sync.path) owner().sync.noteViewWrite(data);
+						} catch (error) {
+							owner().deps.log.error("writeData hook failed", error);
+						}
+						return old.apply(this, args);
+					};
+				},
+			}),
+		);
 	}
 
 	/**

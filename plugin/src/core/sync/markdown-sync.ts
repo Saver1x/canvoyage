@@ -12,6 +12,9 @@ import { fingerprint } from "./util.ts";
 /** How long attachView waits for the server before merging the editor text (ARCHITECTURE.md). */
 export const ATTACH_SYNC_WAIT_MS = 1500;
 
+/** How many of an editor's own writes are remembered: a read can come back with one that is already superseded. */
+export const VIEW_WRITES_KEPT = 30;
+
 export interface MdController extends MarkdownDocSync {
 	readonly kind: "md";
 	readonly core: FileCore;
@@ -56,6 +59,11 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 	});
 	const handle = core.handle;
 	const ytext = handle.ydoc.getText("contents");
+
+	/** Fingerprints of the latest writes of the editors showing the note; null while none reports them. */
+	let viewWrites: string[] | null = null;
+	/** What the file held last, as far as known while an editor owns it (read from disk or written by an editor). */
+	let fileText: string | null = null;
 
 	const projectPath = () => env.toProjectPath(core.vaultPath) ?? core.vaultPath;
 
@@ -106,6 +114,22 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 		return true;
 	}
 
+	/**
+	 * While an editor owns the file, somebody else may still write it (Obsidian updating the links of an open note after a
+	 * rename, a sync tool). The editor does not have such a change, so it has to go into the shared note, or it is lost.
+	 */
+	function takeForeignWrite(disk: string): void {
+		if (viewWrites === null) return;
+		const before = fileText;
+		fileText = disk;
+		if (before === null || before === disk || viewWrites.includes(fingerprint(disk)) || !env.canWrite()) return;
+		const doc = ytext.toString();
+		const merged = mergeText(before, doc, disk).text;
+		if (merged === doc) return;
+		setYTextContent(ytext, merged, ORIGIN_DISK);
+		env.touched(fileId);
+	}
+
 	/** Reconcile; when the file changes under our feet the step is repeated with what is there now. */
 	async function reconcile(reason: SyncReason): Promise<SyncResult> {
 		for (let attempt = 0; attempt < 4; attempt++) {
@@ -122,7 +146,10 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 		const base = baselineText();
 		if (core.viewOwned) {
 			// the editor is the single writer; its saves only refresh the baseline
-			if (disk !== null && disk !== base) setBaseline(disk);
+			if (disk !== null) {
+				takeForeignWrite(disk);
+				if (disk !== base) setBaseline(disk);
+			}
 			core.setStatus("synced");
 			return "ok";
 		}
@@ -206,6 +233,7 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 				const text = normalizeNoteText(editorText);
 				const base = baselineText();
 				const doc = ytext.toString();
+				if (viewWrites !== null && fileText === null) fileText = await readDisk();
 				core.viewOwned = true; // before the merge, so that it does not schedule a pointless disk write
 				try {
 					if (env.canWrite()) {
@@ -242,7 +270,17 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 		detachView() {
 			if (!core.viewOwned) return;
 			core.viewOwned = false;
+			fileText = null; // from here on the engine writes the file
 			void core.sync("detach");
+		},
+		trackViewWrites() {
+			viewWrites ??= [];
+		},
+		noteViewWrite(text) {
+			if (viewWrites === null) return;
+			fileText = normalizeNoteText(text);
+			viewWrites.push(fingerprint(fileText));
+			if (viewWrites.length > VIEW_WRITES_KEPT) viewWrites.shift();
 		},
 		onWriteAccessChange(callback) {
 			return env.onWriteAccess(callback);

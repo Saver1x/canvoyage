@@ -24,7 +24,7 @@ import {
 import type { FileEnv, SyncReason, SyncResult } from "./env.ts";
 import type { FileCore } from "./file-core.ts";
 import { SERVER_SYNC_WAIT_MS, createFileCore } from "./file-core.ts";
-import { ATTACH_SYNC_WAIT_MS } from "./markdown-sync.ts";
+import { ATTACH_SYNC_WAIT_MS, VIEW_WRITES_KEPT } from "./markdown-sync.ts";
 import { fingerprint } from "./util.ts";
 import { normalizeNoteText } from "../../../../shared/text-diff.ts";
 
@@ -77,6 +77,10 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 	const pending = { nodes: new Set<string>(), edges: new Set<string>(), remote: false, scheduled: false };
 	/** Ids the attached view knows about; the view's data may only delete these (never an item it has not seen yet). */
 	let known: { nodes: Set<string>; edges: Set<string> } = { nodes: new Set(), edges: new Set() };
+	/** Fingerprints of the latest writes of the attached view; null while no view reports them. */
+	let viewWrites: string[] | null = null;
+	/** What the file held last, as far as known while a view owns it (read from disk or written by the view). */
+	let fileText: string | null = null;
 	let rootNames = new Map<unknown, string>();
 	let rootCount = -1;
 
@@ -161,6 +165,24 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 		return true;
 	}
 
+	/**
+	 * While a view owns the file, somebody else may still write it (Obsidian updating the links of an open canvas after a
+	 * rename, a sync tool). The view does not have such a change, so it has to go into the shared canvas, or it is lost.
+	 */
+	function takeForeignWrite(diskText: string, disk: CanvasJson): void {
+		if (viewWrites === null) return;
+		const before = fileText;
+		fileText = diskText;
+		if (before === null || before === diskText || viewWrites.includes(fingerprint(diskText)) || !env.canWrite()) return;
+		const previous = parseCanvasJson(before);
+		if (previous === null) return;
+		const doc = exportCanvas(ydoc);
+		const merged = mergeCanvasThreeWay(toShared(previous), doc, disk, (message) => env.log.debug(`${core.vaultPath}: ${message}`));
+		if (areCanvasDataEqual(merged, doc)) return;
+		applyToDoc(merged, ORIGIN_DISK, doc);
+		env.touched(fileId);
+	}
+
 	/** Reconcile; when the file changes under our feet the step is repeated with what is there now. */
 	async function reconcile(reason: SyncReason): Promise<SyncResult> {
 		for (let attempt = 0; attempt < 4; attempt++) {
@@ -177,7 +199,11 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 		if (core.viewOwned) {
 			// the view saves the file itself; its saves only refresh the baseline
 			const parsed = diskText === null ? null : parseCanvasJson(diskText);
-			if (parsed !== null) setBaseline(toShared(parsed));
+			if (diskText !== null && parsed !== null) {
+				const disk = toShared(parsed);
+				takeForeignWrite(diskText, disk);
+				setBaseline(disk);
+			}
 			core.setStatus("synced");
 			return "ok";
 		}
@@ -379,6 +405,7 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 				}
 				const base = baselineData();
 				let merged: CanvasJson = doc;
+				if (viewWrites !== null && fileText === null) fileText = viewText ?? (await readDiskText());
 				core.viewOwned = true; // before the merge, so that it does not schedule a pointless disk write
 				try {
 					if (writable && view !== null) {
@@ -410,7 +437,17 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 		detachView() {
 			if (!core.viewOwned) return;
 			core.viewOwned = false;
+			fileText = null; // from here on the engine writes the file
 			void core.sync("detach");
+		},
+		trackViewWrites() {
+			viewWrites ??= [];
+		},
+		noteViewWrite(text) {
+			if (viewWrites === null) return;
+			fileText = normalizeNoteText(text);
+			viewWrites.push(fingerprint(fileText));
+			if (viewWrites.length > VIEW_WRITES_KEPT) viewWrites.shift();
 		},
 		applyViewData(data) {
 			if (!env.canWrite()) return false;

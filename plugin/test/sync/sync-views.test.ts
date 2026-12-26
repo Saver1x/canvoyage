@@ -85,6 +85,44 @@ test("an external tool edits a note: merged when the engine owns the file, only 
 	}
 });
 
+test("an open note takes in a write that is not the editor's own (links updated after a rename)", async () => {
+	const p = createTestProject();
+	try {
+		const alice = await p.addUser("alice", { role: "owner", files: { "n.md": "intro\n![[sea.png]]\n" } });
+		const bob = await p.addUser("bob");
+		await p.settle();
+		const md = alice.sync.markdown("n.md")!;
+		md.trackViewWrites();
+		await md.attachView(alice.text("n.md") as string);
+		md.ytext.insert(0, "typed, saved by the editor\n");
+		const saved = md.ytext.toString();
+		md.noteViewWrite(saved);
+		alice.host.external.write("n.md", saved);
+		await p.settle();
+		md.ytext.insert(md.ytext.length, "not saved yet\n");
+		// Obsidian rewrites the link in the file; the editor has not heard of it
+		alice.host.external.write("n.md", saved.replace("sea.png", "ocean.png"));
+		await p.settle();
+		const want = "typed, saved by the editor\nintro\n![[ocean.png]]\nnot saved yet\n";
+		assert.equal(md.ytext.toString(), want, "the link and the unsaved typing are both there");
+		assert.equal(bob.text("n.md"), want);
+		// Obsidian then reloads the editor, which saves again: nothing is doubled and nothing comes back
+		md.noteViewWrite(md.ytext.toString());
+		alice.host.external.write("n.md", md.ytext.toString());
+		await p.settle();
+		md.noteViewWrite(saved);
+		alice.host.external.write("n.md", saved); // an older write of the editor read back late
+		await p.settle();
+		assert.equal(md.ytext.toString(), want);
+		md.detachView();
+		await p.settle();
+		assert.equal(alice.text("n.md"), want);
+		assert.equal(bob.text("n.md"), want);
+	} finally {
+		await p.close();
+	}
+});
+
 test("a canvas view attaches, saves, receives remote changes and edits card text live", async () => {
 	const p = createTestProject();
 	try {
@@ -127,6 +165,52 @@ test("a canvas view attaches, saves, receives remote changes and edits card text
 		canvas.detachView();
 		await p.settle();
 		assert.equal(parseCanvasJson(bob.text("b.canvas") as string)!.nodes.find((n) => n.id === "n1")!.text, "first card, edited by alice + bob typing", "detaching writes what the view did not");
+	} finally {
+		await p.close();
+	}
+});
+
+test("an open canvas takes in a write that is not the view's own (links updated after a rename)", async () => {
+	const p = createTestProject();
+	try {
+		const board: CanvasJson = { nodes: [fileNode("img", "sea.png", 0, 0), textNode("t", "see [[sea]]", 500, 0)], edges: [] };
+		const alice = await p.addUser("alice", { role: "owner", files: { "b.canvas": canvasFileText(board), "sea.png": fakePng(1) } });
+		const bob = await p.addUser("bob");
+		await p.settle();
+		const canvas = alice.sync.canvas("b.canvas")!;
+		canvas.trackViewWrites();
+		const view = parseCanvasJson(alice.text("b.canvas") as string)!;
+		await canvas.attachView(view);
+		const changes: CanvasChange[] = [];
+		canvas.onChange((c) => changes.push(c));
+		// Obsidian renames the image and rewrites the canvas file itself: the view has not heard of it
+		alice.host.external.rename("sea.png", "ocean.png");
+		const rewritten = parseCanvasJson(alice.text("b.canvas") as string)!;
+		rewritten.nodes.find((n) => n.id === "img")!.file = "ocean.png";
+		rewritten.nodes.find((n) => n.id === "t")!.text = "see [[ocean]]";
+		alice.host.external.write("b.canvas", canvasFileText(rewritten));
+		await p.settle();
+		const seen = () => parseCanvasJson(bob.text("b.canvas") as string)!.nodes;
+		assert.equal(seen().find((n) => n.id === "img")!.file, "ocean.png", "the other user gets the new link");
+		assert.equal(seen().find((n) => n.id === "t")!.text, "see [[ocean]]");
+		assert.equal(changes.at(-1)!.data.nodes.find((n) => n.id === "img")!.file, "ocean.png", "and the open view is told");
+		assert.ok(bob.bytes("ocean.png"));
+
+		// the view's own writes, also one that arrives late, never take anything back
+		const older = canvasFileText(rewritten);
+		rewritten.nodes.find((n) => n.id === "t")!.x = 800;
+		canvas.applyViewData(rewritten);
+		canvas.noteViewWrite(older);
+		canvas.noteViewWrite(canvasFileText(rewritten));
+		alice.host.external.write("b.canvas", older);
+		await p.settle();
+		assert.equal(seen().find((n) => n.id === "t")!.x, 800);
+		alice.host.external.write("b.canvas", canvasFileText(rewritten));
+		await p.settle();
+		assert.equal(seen().find((n) => n.id === "t")!.x, 800);
+		canvas.detachView();
+		await p.settle();
+		assert.deepEqual(parseCanvasJson(alice.text("b.canvas") as string), parseCanvasJson(bob.text("b.canvas") as string));
 	} finally {
 		await p.close();
 	}

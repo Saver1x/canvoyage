@@ -13,6 +13,7 @@ import type { PublicUser } from "../../../shared/protocol.ts";
 import { diffTextChanges, mergeText, normalizeNoteText, setYTextContent } from "../../../shared/text-diff.ts";
 import { ORIGIN_VIEW, type Logger, type MarkdownDocSync, type Unsub } from "../core/types.ts";
 import type { ProjectRuntime } from "./projects.ts";
+import { getPatcher } from "../vendor/relay/index.ts";
 
 export interface MarkdownBinderDeps {
 	app: App;
@@ -67,6 +68,8 @@ export class MarkdownBinder {
 	private bindings = new Map<EditorView, Binding>();
 	private pending = new Set<EditorView>();
 	private attaching = new Set<string>();
+	/** Markdown views whose writes are reported to the sync, with the function that removes the hook. */
+	private writeHooks = new Map<MarkdownView, () => void>();
 	/** How many editors currently hold each path; the first one attaches the file, the last one detaches it. */
 	private holders = new Map<string, number>();
 	private deps: MarkdownBinderDeps;
@@ -122,6 +125,31 @@ export class MarkdownBinder {
 		for (const cm of [...this.bindings.keys()]) {
 			if (!alive.has(cm)) this.unbind(cm);
 		}
+	}
+
+	/**
+	 * Obsidian writes a note it shows through the view's `writeData`. Telling the sync which writes are the editor's own lets it
+	 * take in any other change of the file while it is open (Obsidian updating the links of the note after a rename).
+	 */
+	private watchWrites(mv: MarkdownView): boolean {
+		if (this.writeHooks.has(mv)) return true;
+		if (typeof (mv as unknown as { writeData?: unknown }).writeData !== "function") return false;
+		const owner = () => this;
+		const unpatch = getPatcher().patch(mv, {
+			writeData(old: (...args: unknown[]) => unknown) {
+				return function (this: unknown, ...args: unknown[]) {
+					try {
+						const [file, data] = args as [{ path?: unknown } | null, unknown];
+						if (typeof data === "string" && typeof file?.path === "string") owner().deps.runtimeForPath(file.path)?.sync.markdown(file.path)?.noteViewWrite(data);
+					} catch (error) {
+						owner().deps.log.error("writeData hook failed", error);
+					}
+					return old.apply(this, args);
+				};
+			},
+		});
+		this.writeHooks.set(mv, unpatch);
+		return true;
 	}
 
 	private ensure(cm: EditorView, file: TFile, mv: MarkdownView): void {
@@ -186,6 +214,7 @@ export class MarkdownBinder {
 			const editorText = cm.state.doc.toString();
 			if (normalizeNoteText(onDisk) !== normalizeNoteText(editorText)) return;
 			const holders = this.holders.get(path) ?? 0;
+			if (this.watchWrites(mv)) sync.trackViewWrites();
 			let text: string;
 			let merging = false; // this call merged the editor's text into the shared note
 			if (previous) {
@@ -305,5 +334,7 @@ export class MarkdownBinder {
 
 	destroyAll(): void {
 		for (const cm of [...this.bindings.keys()]) this.unbind(cm);
+		for (const unpatch of this.writeHooks.values()) unpatch();
+		this.writeHooks.clear();
 	}
 }

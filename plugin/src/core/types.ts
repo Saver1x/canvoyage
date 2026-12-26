@@ -206,6 +206,13 @@ export interface MarkdownDocSync {
 	attachView(editorText: string): Promise<string>;
 	/** The editor closed. The engine takes the file back and reconciles disk with the doc. */
 	detachView(): void;
+	/**
+	 * The view reports every write of its file (`noteViewWrite`). From then on any other change of the file while an editor is
+	 * open was made by somebody else (Obsidian updating links after a rename, a tool) and is merged into the shared note.
+	 */
+	trackViewWrites(): void;
+	/** The text the view is writing to the file. */
+	noteViewWrite(text: string): void;
 	onWriteAccessChange(callback: (canWrite: boolean) => void): Unsub;
 }
 
@@ -239,6 +246,13 @@ export interface CanvasDocSync {
 	detachView(): void;
 	/** The view saved or changed: push its data into the shared doc. Returns true if the doc changed. No-op for viewers. */
 	applyViewData(data: CanvasJson): boolean;
+	/**
+	 * The view reports every write of its file (`noteViewWrite`). From then on any other change of the file while the view is
+	 * open was made by somebody else (Obsidian updating links after a rename, a tool) and is merged into the shared canvas.
+	 */
+	trackViewWrites(): void;
+	/** The text the view is writing to the file. */
+	noteViewWrite(text: string): void;
 	/** Remote and local doc changes (not caused by applyViewData itself). */
 	onChange(callback: (change: CanvasChange) => void): Unsub;
 	onWriteAccessChange(callback: (canWrite: boolean) => void): Unsub;
