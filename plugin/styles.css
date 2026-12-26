@@ -237,8 +237,20 @@ body.ct-hide-cursors canvas.relay-canvas-presence {
 	flex-direction: column;
 	gap: var(--size-4-2);
 }
-.ct-modal.ct-wide {
-	min-width: min(640px, 90vw);
+/* Wide dialogs (history, status, diagnostics): the dialog itself gets wider. A min-width on the content made it scroll sideways. */
+.modal:has(.ct-wide) {
+	width: min(700px, 92vw);
+	max-width: 92vw;
+}
+.ct-modal pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+/* The invite link under its row: a field to see and select it. */
+.ct-link-field {
+	flex: 0 0 auto;
+	width: 100%;
+	font-size: var(--font-ui-smaller);
 }
 .ct-code {
 	font-family: var(--font-monospace);
@@ -271,4 +283,56 @@ body.ct-hide-cursors canvas.relay-canvas-presence {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	margin-bottom: var(--size-4-3);
+}
+
+/* Destructive action: quiet until pointed at, so it does not compete with the everyday buttons. */
+.ct-btn.ct-danger {
+	color: var(--text-error);
+	background: transparent;
+	box-shadow: none;
+}
+.ct-btn.ct-danger:hover {
+	background: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+/* Who sent the "look here" ripple. */
+.ct-ping-name {
+	position: absolute;
+	left: 0;
+	top: 10px;
+	/* --zoom-multiplier is the square root of 1/scale: squared, the name keeps one size on screen at any zoom. */
+	transform: translateX(-50%) scale(calc(var(--zoom-multiplier, 1) * var(--zoom-multiplier, 1)));
+	transform-origin: top center;
+	white-space: nowrap;
+	padding: 1px 8px;
+	border-radius: var(--radius-m);
+	background: var(--ct-ping-color, #e03131);
+	color: #fff;
+	font-size: var(--font-ui-smaller);
+	line-height: 1.5;
+}
+
+/* Names on other people's text cursors stay visible (the editor library shows them only on hover). */
+.cm-editor .cm-ySelectionInfo {
+	opacity: 0.9 !important;
+	font-family: var(--font-interface);
+}
+
+/* State and folder of a project: one line, never wraps. */
+.ct-project-info {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	min-width: 0;
+	white-space: nowrap;
+}
+.ct-project-info .ct-chip {
+	flex: 0 0 auto;
+	margin-left: 0;
+}
+.ct-project-info .ct-muted {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }

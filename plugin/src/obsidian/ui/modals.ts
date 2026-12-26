@@ -8,7 +8,7 @@ import type CanvoyagePlugin from "../../main.ts";
 import { tr } from "../lang.ts";
 import { roleName, type ProjectRuntime } from "../projects.ts";
 import type { DeviceLoginHandle } from "../session.ts";
-import { avatar, button, chip, copyText, errorText, formatBytes, guard, isInsecureRemote, normalizeServerUrl, parseJoinInput, reportError, timeAgo } from "./util.ts";
+import { avatar, button, chip, copyText, errorText, formatBytes, guard, isInsecureRemote, nameWithHandle, normalizeServerUrl, parseJoinInput, reportError, timeAgo, validUntil } from "./util.ts";
 
 type Loose = Record<string, unknown>;
 
@@ -129,17 +129,29 @@ export class DeviceLoginModal extends Modal {
 // Share a folder
 // ---------------------------------------------------------------------------------------------
 
+/** Dropdown value for "nothing chosen yet": "?" cannot be part of a folder name. */
+const NO_FOLDER = "?";
+
 export class ShareFolderModal extends Modal {
 	private plugin: CanvoyagePlugin;
 	private folder = "";
 	private projectName = "";
 	private summary: HTMLElement | null = null;
+	private go: HTMLButtonElement | null = null;
 
 	constructor(plugin: CanvoyagePlugin, initialFolder?: string) {
 		super(plugin.app);
 		this.plugin = plugin;
-		this.folder = initialFolder ?? "";
-		this.projectName = initialFolder ? initialFolder.split("/").pop() || "" : "";
+		// Never offer the whole vault by default: the folder of the open file, else the first folder. The whole vault must be chosen on purpose.
+		this.folder = initialFolder ?? this.suggestedFolder();
+		this.projectName = this.folder && this.folder !== NO_FOLDER ? this.folder.split("/").pop() || "" : "";
+	}
+
+	private suggestedFolder(): string {
+		const folders = this.folders().filter((p) => p !== "" && p.toLowerCase() !== "attachments" && this.plugin.projects.validateRoot(p) === null);
+		const active = this.app.workspace.getActiveFile()?.path ?? "";
+		const top = active.includes("/") ? active.slice(0, active.indexOf("/")) : "";
+		return folders.includes(top) ? top : (folders[0] ?? NO_FOLDER);
 	}
 
 	private folders(): string[] {
@@ -153,6 +165,20 @@ export class ShareFolderModal extends Modal {
 
 	private updateSummary(): void {
 		if (!this.summary) return;
+		// A folder that overlaps a shared one cannot be shared again: say it right away instead of after the click.
+		const chosen = this.folder !== NO_FOLDER;
+		const problem = chosen ? this.plugin.projects.validateRoot(this.folder) : null;
+		this.summary.toggleClass("ct-warn", problem !== null);
+		this.summary.toggleClass("ct-muted", problem === null);
+		if (this.go) this.go.disabled = !chosen || problem !== null;
+		if (!chosen) {
+			this.summary.setText(tr("Выберите папку. Нужна новая — создайте её в списке файлов слева.", "Choose a folder. Need a new one? Create it in the file list on the left."));
+			return;
+		}
+		if (problem) {
+			this.summary.setText(problem);
+			return;
+		}
 		const prefix = this.folder === "" ? "" : this.folder + "/";
 		let docs = 0;
 		let blobs = 0;
@@ -170,8 +196,8 @@ export class ShareFolderModal extends Modal {
 		}
 		this.summary.setText(
 			tr(
-				`Будет опубликовано: ${docs} заметок и досок, ${blobs} вложений (${formatBytes(bytes)}).`,
-				`Will be published: ${docs} notes and canvases, ${blobs} attachments (${formatBytes(bytes)}).`,
+				`Будет опубликовано: заметок и досок — ${docs}, вложений — ${blobs} (${formatBytes(bytes)}).`,
+				`Will be published: notes and canvases: ${docs}, attachments: ${blobs} (${formatBytes(bytes)}).`,
 			),
 		);
 	}
@@ -189,6 +215,7 @@ export class ShareFolderModal extends Modal {
 			),
 		});
 		new Setting(contentEl).setName(tr("Папка", "Folder")).addDropdown((dd) => {
+			if (this.folder === NO_FOLDER) dd.addOption(NO_FOLDER, tr("— выберите папку —", "— choose a folder —"));
 			for (const path of this.folders()) dd.addOption(path, path === "" ? tr("(весь vault)", "(whole vault)") : path);
 			dd.setValue(this.folder);
 			dd.onChange((value) => {
@@ -208,8 +235,7 @@ export class ShareFolderModal extends Modal {
 			text.setValue(this.projectName).onChange((value) => (this.projectName = value));
 		});
 		this.summary = contentEl.createDiv({ cls: "ct-muted" });
-		this.updateSummary();
-		const warn = contentEl.createDiv({ cls: "ct-warn" });
+		const warn = contentEl.createDiv({ cls: "ct-muted" });
 		warn.setText(
 			tr(
 				"Совет: личные заметки лучше не публиковать. Картинки и вложения вне этой папки друзья не увидят.",
@@ -221,6 +247,7 @@ export class ShareFolderModal extends Modal {
 			row,
 			tr("Поделиться", "Share"),
 			guard(async () => {
+				if (this.folder === NO_FOLDER) return;
 				const name = this.projectName.trim() || this.app.vault.getName();
 				const problem = this.plugin.projects.validateRoot(this.folder);
 				if (problem) {
@@ -250,6 +277,8 @@ export class ShareFolderModal extends Modal {
 			"mod-cta",
 		);
 		button(row, tr("Отмена", "Cancel"), () => this.close());
+		this.go = go;
+		this.updateSummary();
 	}
 
 	onClose(): void {
@@ -270,6 +299,7 @@ export class JoinModal extends Modal {
 	private code = "";
 	private body: HTMLElement | null = null;
 	private offSession: (() => void) | null = null;
+	private checkButton: HTMLButtonElement | null = null;
 
 	constructor(plugin: CanvoyagePlugin, initial?: string) {
 		super(plugin.app);
@@ -287,12 +317,16 @@ export class JoinModal extends Modal {
 			if (this.info) this.renderInfo();
 		});
 		contentEl.createEl("h3", { text: tr("Присоединиться к проекту", "Join a project") });
+		const check = guard(() => this.check(), tr("Ссылка не подошла", "The link did not work"));
 		new Setting(contentEl)
 			.setName(tr("Ссылка или код приглашения", "Invite link or code"))
-			.addText((text) => text.setPlaceholder("obsidian://canvoyage?… / https://…/join/…").setValue(this.input).onChange((v) => (this.input = v)));
+			.addText((text) => {
+				text.setPlaceholder("obsidian://canvoyage?… / https://…/join/…").setValue(this.input).onChange((v) => (this.input = v));
+				onEnter(text.inputEl, check);
+			});
 		this.body = contentEl.createDiv();
 		const row = contentEl.createDiv({ cls: "ct-row" });
-		button(row, tr("Проверить ссылку", "Check link"), guard(() => this.check(), tr("Ссылка не подошла", "The link did not work")), "mod-cta");
+		this.checkButton = button(row, tr("Проверить ссылку", "Check link"), check, "mod-cta");
 		button(row, tr("Отмена", "Cancel"), () => this.close());
 		if (this.input) void this.check().catch((error) => reportError(error));
 	}
@@ -308,13 +342,18 @@ export class JoinModal extends Modal {
 			const warning = isInsecureRemote(server)
 				? tr("\n\nВнимание: адрес без https. Допустимо только для проверки в локальной сети.", "\n\nWarning: the address does not use https. Only acceptable for local tests.")
 				: "";
-			const proceed = await confirmDialog(
-				this.app,
-				tr(
-					`Ссылка ведёт на другой сервер:\n${server}\nПереключить Canvoyage на него? Проекты с текущего сервера на время остановятся.${warning}`,
-					`The link points to another server:\n${server}\nSwitch Canvoyage to it? Projects of the current server pause meanwhile.${warning}`,
-				),
-			);
+			// Somebody new has no server and no projects: there is nothing to warn about (only an insecure address is worth a question).
+			const nothingToLeave = !session.serverUrl && this.plugin.data.projects.length === 0 && warning === "";
+			const proceed =
+				nothingToLeave ||
+				(await confirmDialog(
+					this.app,
+					tr(
+						`Ссылка ведёт на сервер:\n${server}\nПереключить Canvoyage на него?${session.serverUrl ? " Проекты с текущего сервера на время остановятся." : ""}${warning}`,
+						`The link points to the server:\n${server}\nSwitch Canvoyage to it?${session.serverUrl ? " Projects of the current server pause meanwhile." : ""}${warning}`,
+					),
+					warning === "" ? "mod-cta" : "mod-warning",
+				));
 			if (!proceed) return;
 			await this.plugin.changeServer(server);
 			new Notice(tr(`Сервер переключён на ${server}`, `Server switched to ${server}`));
@@ -326,6 +365,8 @@ export class JoinModal extends Modal {
 		const loaded = info as unknown as { projectName: string; ownerLogin: string; role: string; guestAllowed: boolean };
 		this.info = loaded;
 		this.folder = `${this.plugin.data.settings.defaultJoinFolder ? this.plugin.data.settings.defaultJoinFolder + "/" : ""}${safeFolderName(loaded.projectName)}`;
+		// The link is fine: the next step (join) is now the main button.
+		this.checkButton?.removeClass?.("mod-cta");
 		this.renderInfo();
 	}
 
@@ -348,7 +389,10 @@ export class JoinModal extends Modal {
 			.addText((text) => text.setValue(this.folder).onChange((v) => (this.folder = v)));
 		if (!session.loggedIn) {
 			if (info.guestAllowed) {
-				new Setting(body).setName(tr("Ваше имя (гостевой вход)", "Your name (guest sign-in)")).addText((t) => t.setPlaceholder(tr("Как вас назвать", "What to call you")).onChange((v) => (this.guestName = v)));
+				new Setting(body).setName(tr("Ваше имя (гостевой вход)", "Your name (guest sign-in)")).addText((t) => {
+					t.setPlaceholder(tr("Как вас назвать", "What to call you")).setValue(this.guestName).onChange((v) => (this.guestName = v));
+					onEnter(t.inputEl, guard(() => this.joinAsGuest(), tr("Не удалось присоединиться", "Could not join")));
+				});
 			}
 			const row = body.createDiv({ cls: "ct-row" });
 			if (session.config?.githubEnabled) {
@@ -482,6 +526,8 @@ export class InviteModal extends Modal {
 		super(plugin.app);
 		this.plugin = plugin;
 		this.runtime = runtime;
+		// Without GitHub sign-in on the server a link only works for guests: allow them unless the owner switches it off.
+		this.guestAllowed = plugin.session.config?.githubEnabled === false;
 	}
 
 	onOpen(): void {
@@ -578,7 +624,7 @@ export class InviteModal extends Modal {
 		box.empty();
 		for (const l of links) {
 			const row = box.createDiv({ cls: "ct-item" });
-			const expires = typeof l.expiresAt === "number" ? timeAgo(l.expiresAt) : "";
+			const expires = typeof l.expiresAt === "number" ? validUntil(l.expiresAt) : "";
 			row.createSpan({ cls: "ct-grow", text: `${roleName(l.role as never)} · ${String(l.uses ?? 0)}/${String(l.maxUses ?? "?")} · ${l.guestAllowed ? tr("гости", "guests") : "GitHub"} · ${expires}` });
 			button(row, tr("Копировать", "Copy"), () => void copyText(String(l.deepLink || l.url)));
 			button(
@@ -589,6 +635,11 @@ export class InviteModal extends Modal {
 					await this.renderLinks();
 				}),
 			);
+			// The link itself, to see it, select it or send it by hand.
+			const field = box.createEl("input", { type: "text", cls: "ct-input ct-link-field" });
+			field.value = String(l.deepLink || l.url);
+			field.readOnly = true;
+			field.addEventListener("focus", () => field.select?.());
 		}
 	}
 
@@ -633,7 +684,7 @@ export class MembersModal extends Modal {
 				const user = m.user as { login: string; name: string; color: string; avatarUrl?: string; id: string };
 				const row = box.createDiv({ cls: "ct-item" });
 				avatar(row, user);
-				row.createSpan({ cls: "ct-grow", text: ` ${user.name || user.login} (@${user.login})${m.online ? " ●" : ""}` });
+				row.createSpan({ cls: "ct-grow", text: ` ${nameWithHandle(user)}${m.online ? " ●" : ""}` });
 				if (m.role === "owner" || !iAmOwner) {
 					chip(row, roleName(m.role as never));
 					continue;
@@ -857,7 +908,17 @@ export class StatusModal extends Modal {
 // Small dialogs
 // ---------------------------------------------------------------------------------------------
 
-export function confirmDialog(app: App, message: string): Promise<boolean> {
+/** Presses `run` when Enter is pressed in a one-line field. */
+function onEnter(input: HTMLInputElement, run: () => void): void {
+	input.addEventListener("keydown", (event) => {
+		if (event.key === "Enter") {
+			event.preventDefault();
+			run();
+		}
+	});
+}
+
+export function confirmDialog(app: App, message: string, yesClass = "mod-warning"): Promise<boolean> {
 	return new Promise((resolve) => {
 		const modal = new Modal(app);
 		let answered = false;
@@ -872,7 +933,7 @@ export function confirmDialog(app: App, message: string): Promise<boolean> {
 				resolve(true);
 				modal.close();
 			},
-			"mod-warning",
+			yesClass,
 		);
 		button(row, tr("Нет", "No"), () => modal.close());
 		modal.onClose = () => {
@@ -889,18 +950,17 @@ export function promptDialog(app: App, message: string, initial: string): Promis
 		let answered = false;
 		modal.contentEl.addClass("ct-modal");
 		modal.contentEl.createDiv({ text: message });
-		new Setting(modal.contentEl).addText((t) => t.setValue(initial).onChange((v) => (value = v)));
+		const ok = () => {
+			answered = true;
+			resolve(value.trim());
+			modal.close();
+		};
+		new Setting(modal.contentEl).addText((t) => {
+			t.setValue(initial).onChange((v) => (value = v));
+			onEnter(t.inputEl, ok);
+		});
 		const row = modal.contentEl.createDiv({ cls: "ct-row" });
-		button(
-			row,
-			"OK",
-			() => {
-				answered = true;
-				resolve(value.trim());
-				modal.close();
-			},
-			"mod-cta",
-		);
+		button(row, "OK", ok, "mod-cta");
 		button(row, tr("Отмена", "Cancel"), () => modal.close());
 		modal.onClose = () => {
 			if (!answered) resolve(null);

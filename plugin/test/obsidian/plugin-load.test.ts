@@ -536,7 +536,7 @@ describe("the plugin's own windows", { skip: finished ? "needs the source build 
 			// Only the server address is known; nobody has signed in.
 			mod.typeInto(mod.findInput(guest.panel.contentEl, "https://…")!, fixture!.server.url);
 			mod.findButton(guest.panel.contentEl, "Save address")!.click();
-			await waitUntil("the panel offers to join by link", () => mod.findButton(guest.panel.contentEl, "Join by link…") !== null && !mod.hasText(guest.panel.contentEl, "Set the server address first"), 30000);
+			await waitUntil("the panel offers to join by link", () => mod.findButton(guest.panel.contentEl, "Join by link…") !== null && !mod.hasText(guest.panel.contentEl, "Got an invite link?"), 30000);
 			mod.findButton(guest.panel.contentEl, "Join by link…")!.click();
 			const join = lastModal();
 			mod.controlOf(join.contentEl, "Invite link or code")!.component!.fire(invite.code);
@@ -562,8 +562,9 @@ describe("the plugin's own windows", { skip: finished ? "needs the source build 
 		const uma = await freshPerson("uma");
 		const vera = await freshPerson("vera");
 		try {
-			// First start: no server yet, so the panel asks for the address and offers to join by link.
-			assert.ok(mod.hasText(uma.panel.contentEl, "Set the server address first"));
+			// First start: no server yet, so joining by link comes first and the address of an own server is the second way.
+			assert.ok(mod.hasText(uma.panel.contentEl, "Got an invite link? Start with it:"));
+			assert.ok(mod.findButton(uma.panel.contentEl, "Join by link…"), "the join button is offered before any server is known");
 			await signInThroughPanel(uma, "uma");
 			await signInThroughPanel(vera, "vera");
 
@@ -573,7 +574,7 @@ describe("the plugin's own windows", { skip: finished ? "needs the source build 
 			const share = lastModal();
 			mod.controlOf(share.contentEl, "Folder")!.component!.fire("Docs");
 			mod.controlOf(share.contentEl, "Project name")!.component!.fire("Docs project");
-			assert.ok(mod.hasText(share.contentEl, "Will be published: 1 notes and canvases, 0 attachments"), "the dialog tells what will be published");
+			assert.ok(mod.hasText(share.contentEl, "Will be published: notes and canvases: 1, attachments: 0"), "the dialog tells what will be published");
 			mod.findButton(share.contentEl, "Share")!.click();
 			await waitUntil("the project shows in uma's panel", () => mod.hasText(uma.panel.contentEl, "Docs project") && mod.findButton(uma.panel.contentEl, "Invite…") !== null, 30000);
 			assert.equal(mod.openModals.length, 0, "the dialog closed itself");

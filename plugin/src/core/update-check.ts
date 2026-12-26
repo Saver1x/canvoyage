@@ -18,6 +18,13 @@ export function parseVersion(text: string): [number, number, number] | null {
 	return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
+/** Both are plain versions of one minor release (0.1.x): a plugin and a server of the same line work together. */
+export function sameReleaseLine(a: string, b: string): boolean {
+	const x = parseVersion(a);
+	const y = parseVersion(b);
+	return x !== null && y !== null && x[0] === y[0] && x[1] === y[1];
+}
+
 /** True only when both are plain x.y.z versions and `candidate` is strictly newer than `current`. */
 export function isNewer(candidate: string, current: string): boolean {
 	const a = parseVersion(candidate);

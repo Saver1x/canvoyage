@@ -1,12 +1,12 @@
 import { ItemView, MarkdownView, Notice, TFile, type WorkspaceLeaf } from "obsidian";
 import { PLUGIN_NAME, RIBBON_ICON, VIEW_TYPE_PANEL } from "../../brand.ts";
 import type { ActivityEntry, Unsub } from "../../core/types.ts";
-import { isNewer } from "../../core/update-check.ts";
+import { isNewer, sameReleaseLine } from "../../core/update-check.ts";
 import type CanvoyagePlugin from "../../main.ts";
 import { tr } from "../lang.ts";
 import { roleName, type ProjectRuntime } from "../projects.ts";
 import { AcceptInvitationModal, DeviceLoginModal, HistoryModal, InviteModal, JoinModal, MembersModal, ShareFolderModal, StatusModal, confirmDialog, promptDialog } from "./modals.ts";
-import { avatar, button, chip, errorText, guard, isInsecureRemote, normalizeServerUrl, timeAgo } from "./util.ts";
+import { avatar, button, chip, errorText, guard, isInsecureRemote, nameWithHandle, normalizeServerUrl, timeAgo } from "./util.ts";
 
 type Social = {
 	friends: Awaited<ReturnType<CanvoyagePlugin["session"]["api"]["friends"]>>;
@@ -33,6 +33,8 @@ export class PanelView extends ItemView {
 	private newFriend = "";
 	private serverDraft: string | null = null;
 	private devName = "";
+	/** Display names by user id, as seen online; kept so that the activity list stays readable offline. */
+	private readonly knownNames = new Map<string, string>();
 	/** When the pointer went down inside the panel (0 = it is up). A rebuild between press and release would swallow the click. */
 	private pointerDownAt = 0;
 
@@ -166,11 +168,17 @@ export class PanelView extends ItemView {
 		const { session } = this.plugin;
 		const box = this.section(root, tr("Аккаунт", "Account"));
 		if (!session.serverUrl || this.serverDraft !== null) {
+			if (!session.serverUrl) {
+				// The first thing most people do is use an invite link somebody sent them: that is the main button.
+				box.createDiv({ cls: "ct-muted", text: tr("Прислали ссылку-приглашение? Начните с неё:", "Got an invite link? Start with it:") });
+				button(box, tr("Присоединиться по ссылке…", "Join by link…"), () => new JoinModal(this.plugin).open(), "mod-cta");
+				box.createDiv({ cls: "ct-muted", text: tr("Или укажите адрес своего сервера (для тех, кто сам его запустил):", "Or set the address of your own server (if you run one):") });
+			}
 			const row = box.createDiv({ cls: "ct-row" });
 			const input = row.createEl("input", { type: "text", cls: "ct-input", placeholder: "https://…" });
 			input.value = this.serverDraft ?? session.serverUrl;
 			input.addEventListener("input", () => (this.serverDraft = input.value));
-			button(
+			const save = button(
 				row,
 				tr("Сохранить адрес", "Save address"),
 				guard(async () => {
@@ -188,27 +196,32 @@ export class PanelView extends ItemView {
 					this.serverDraft = null;
 					await this.plugin.changeServer(url);
 				}),
-				"mod-cta",
+				session.serverUrl ? "mod-cta" : "",
 			);
+			input.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					save.click();
+				}
+			});
 			if (session.serverUrl) {
 				button(row, tr("Отмена", "Cancel"), () => {
 					this.serverDraft = null;
 					this.schedule();
 				});
 			}
-			if (!session.serverUrl) {
-				box.createDiv({ cls: "ct-muted", text: tr("Сначала укажите адрес сервера. Если вам прислали ссылку-приглашение, адрес возьмётся из неё.", "Set the server address first. If you got an invite link, the address comes from it.") });
-				button(box, tr("Присоединиться по ссылке…", "Join by link…"), () => new JoinModal(this.plugin).open());
-			}
 			return;
 		}
 		box.createDiv({ cls: "ct-muted", text: session.serverUrl });
-		const serverVersion = session.config?.serverVersion ?? "";
+		// Patch releases work with each other either way (most are plugin-only fixes): only a different minor or major version is worth a word.
+		const full = session.config?.serverVersion ?? "";
+		const serverVersion = sameReleaseLine(full, this.plugin.manifest.version) ? "" : full;
 		if (serverVersion !== "" && isNewer(serverVersion, this.plugin.manifest.version)) {
 			box.createDiv({ cls: "ct-warn", text: tr(`Сервер (${serverVersion}) новее плагина (${this.plugin.manifest.version}): обновите плагин.`, `The server (${serverVersion}) is newer than the plugin (${this.plugin.manifest.version}): update the plugin.`) });
 		} else if (serverVersion !== "" && isNewer(this.plugin.manifest.version, serverVersion)) {
 			box.createDiv({ cls: "ct-muted", text: tr(`Плагин (${this.plugin.manifest.version}) новее сервера (${serverVersion}): если что-то не работает, обновите сервер.`, `The plugin (${this.plugin.manifest.version}) is newer than the server (${serverVersion}): if something does not work, update the server.`) });
-		}		if (!session.loggedIn) {
+		}
+		if (!session.loggedIn) {
 			if (session.configError) box.createDiv({ cls: "ct-warn", text: tr(`Сервер не отвечает: ${session.configError}`, `The server does not respond: ${session.configError}`) });
 			const row = box.createDiv({ cls: "ct-row" });
 			if (session.config?.githubEnabled) button(row, tr("Войти через GitHub", "Sign in with GitHub"), () => new DeviceLoginModal(this.plugin).open(), "mod-cta");
@@ -228,7 +241,8 @@ export class PanelView extends ItemView {
 				button(dev, tr("Войти (тест)", "Sign in (test)"), guard(() => session.devLogin(this.devName.trim() || "tester")));
 			}
 			if (session.config && !session.config.githubEnabled && !session.config.devLogin) {
-				box.createDiv({ cls: "ct-warn", text: tr("На сервере ещё не настроен вход через GitHub. Владелец должен указать Client ID.", "GitHub sign-in is not configured on the server yet. The owner must set the Client ID.") });
+				// Not a problem for somebody who joins with a link: a calm explanation, not a red warning.
+				box.createDiv({ cls: "ct-muted", text: tr("Вход через GitHub на этом сервере не настроен: войти можно по ссылке-приглашению, гостем.", "GitHub sign-in is not set up on this server: join with an invite link, as a guest.") });
 			}
 			return;
 		}
@@ -236,7 +250,7 @@ export class PanelView extends ItemView {
 		if (user) {
 			const row = box.createDiv({ cls: "ct-item" });
 			avatar(row, user, 28);
-			row.createSpan({ cls: "ct-grow", text: ` ${user.name} (@${user.login})${user.guest ? tr(" · гость", " · guest") : ""}` });
+			row.createSpan({ cls: "ct-grow", text: ` ${nameWithHandle(user)}${user.guest ? tr(" · гость", " · guest") : ""}` });
 		}
 		const row = box.createDiv({ cls: "ct-row" });
 		button(row, tr("Выйти", "Sign out"), guard(async () => {
@@ -279,7 +293,9 @@ export class PanelView extends ItemView {
 		}
 		if (runtimes.length === 0 && links.length === 0) box.createDiv({ cls: "ct-muted", text: tr("Пока нет проектов.", "No projects yet.") });
 		const row = box.createDiv({ cls: "ct-row" });
-		if (!this.plugin.session.user?.guest) button(row, tr("Поделиться папкой…", "Share a folder…"), () => new ShareFolderModal(this.plugin).open(), "mod-cta");
+		// The main button only while there is no project yet: after that it competes with "Invite".
+		const first = runtimes.length === 0 && links.length === 0;
+		if (!this.plugin.session.user?.guest) button(row, tr("Поделиться папкой…", "Share a folder…"), () => new ShareFolderModal(this.plugin).open(), first ? "mod-cta" : "");
 		button(row, tr("Присоединиться по ссылке…", "Join by link…"), () => new JoinModal(this.plugin).open());
 	}
 
@@ -291,8 +307,12 @@ export class PanelView extends ItemView {
 		if (role) chip(title, roleName(role));
 		const state = rt.conn.status === "online" ? rt.sync.state : rt.conn.status === "connecting" ? "starting" : "offline";
 		const [ru, en] = STATE_LABEL[state] ?? [state, state];
-		chip(title, tr(ru, en), `ct-state-${state}`);
-		box.createDiv({ cls: "ct-muted", text: rt.link.rootPath === "" ? tr("Папка: весь vault", "Folder: whole vault") : `${tr("Папка", "Folder")}: ${rt.link.rootPath}` });
+		// State and folder on one line that never wraps: the state text changes all the time, and buttons below must not jump.
+		const info = box.createDiv({ cls: "ct-project-info" });
+		chip(info, tr(ru, en), `ct-state-${state}`);
+		const folder = rt.link.rootPath === "" ? tr("Папка: весь vault", "Folder: whole vault") : `${tr("Папка", "Folder")}: ${rt.link.rootPath}`;
+		const folderEl = info.createSpan({ cls: "ct-muted", text: folder });
+		folderEl.title = folder;
 		if (this.blobsInFlight(rt)) {
 			const progress = rt.sync.blobProgress();
 			box.createDiv({ cls: "ct-muted", text: tr(`Вложения: ↑${progress.uploading} ↓${progress.downloading} в очереди ${progress.queued}`, `Attachments: ↑${progress.uploading} ↓${progress.downloading} queued ${progress.queued}`) });
@@ -322,7 +342,7 @@ export class PanelView extends ItemView {
 				if (!(await confirmDialog(this.app, tr(`Удалить «${rt.link.name}» на сервере для всех? Файлы в вашем vault останутся.`, `Delete "${rt.link.name}" on the server for everyone? Files in your vault stay.`)))) return;
 				await this.plugin.session.api.deleteProject(rt.link.projectId);
 				await this.plugin.projects.forget(rt.link.projectId);
-			}), "mod-warning");
+			}), "ct-danger");
 		} else {
 			button(row2, tr("Покинуть проект", "Leave project"), guard(async () => {
 				if (!(await confirmDialog(this.app, tr(`Покинуть «${rt.link.name}»? Файлы в вашем vault останутся, синхронизация прекратится.`, `Leave "${rt.link.name}"? Files in your vault stay, syncing stops.`)))) return;
@@ -477,8 +497,11 @@ export class PanelView extends ItemView {
 		if (entries.length === 0) return;
 		entries.sort((a, b) => b.entry.t - a.entry.t);
 		const box = this.section(root, tr("Что менялось", "Recent activity"));
-		const names = new Map<string, string>();
+		// Names are remembered as they are seen: offline, the roster is empty, and an id is no name.
+		const names = this.knownNames;
 		for (const rt of this.plugin.projects.runtimes_()) for (const u of rt.conn.roster) names.set(u.id, u.name || u.login);
+		const self = this.plugin.session.presenceUser();
+		if (this.plugin.session.user && self) names.set(this.plugin.session.user.id, self.name);
 		const verbs: Record<string, [string, string]> = {
 			create: ["создал(а)", "created"],
 			edit: ["изменил(а)", "edited"],
@@ -488,7 +511,8 @@ export class PanelView extends ItemView {
 			import: ["добавил(а)", "added"],
 		};
 		for (const { entry } of entries.slice(0, 20)) {
-			const who = names.get(entry.u) ?? entry.u.replace(/^(gh|dev|guest):/, "");
+			const plain = entry.u.replace(/^(gh|dev|guest):/, "");
+			const who = names.get(entry.u) ?? (/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(plain) ? tr("участник", "someone") : plain);
 			const [ru, en] = verbs[entry.a] ?? [entry.a, entry.a];
 			box.createDiv({ cls: "ct-activity", text: `${who} ${tr(ru, en)} ${entry.p}${entry.from ? ` ← ${entry.from}` : ""} · ${timeAgo(entry.t)}` });
 		}

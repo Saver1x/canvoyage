@@ -31,6 +31,17 @@ export function button(parent: HTMLElement, text: string, onClick: () => void, c
 	return el;
 }
 
+/** "@login" for people with a GitHub name; nothing for guests (their technical "guest-…" id means nothing to anybody). */
+export function handle(user: { login: string; guest?: boolean }): string {
+	return user.guest || user.login.startsWith("guest-") ? "" : `@${user.login}`;
+}
+
+/** "Name (@login)" with the handle only where it helps. */
+export function nameWithHandle(user: { name?: string; login: string; guest?: boolean }): string {
+	const h = handle(user);
+	const name = user.name || (h ? user.login : "?");
+	return h ? `${name} (${h})` : name;
+}
 export function chip(parent: HTMLElement, text: string, cls = ""): HTMLSpanElement {
 	return parent.createSpan({ text, cls: ["ct-chip", cls].filter(Boolean).join(" ") });
 }
@@ -53,6 +64,12 @@ export function timeAgo(timestamp: number, now = Date.now()): string {
 	if (hours < 24) return tr(`${hours} ч назад`, `${hours} h ago`);
 	const days = Math.round(hours / 24);
 	return tr(`${days} дн назад`, `${days} d ago`);
+}
+
+/** When something that expires stops working: "действует до 2 янв., 13:20". */
+export function validUntil(timestamp: number): string {
+	const when = new Date(timestamp).toLocaleString(tr("ru-RU", "en-GB"), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+	return tr(`действует до ${when}`, `valid until ${when}`);
 }
 
 export function avatar(parent: HTMLElement, user: Pick<PublicUser, "name" | "login" | "color" | "avatarUrl">, size = 22): HTMLElement {

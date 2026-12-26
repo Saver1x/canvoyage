@@ -73,7 +73,7 @@ export class CanvoyageSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName(tr("Имя для других участников", "Name shown to others"))
-			.setDesc(tr("Пусто — имя из GitHub.", "Empty: the GitHub name."))
+			.setDesc(tr("Пусто — имя вашего аккаунта.", "Empty: your account name."))
 			.addText((text) =>
 				text.setValue(settings.displayName).onChange(async (value) => {
 					settings.displayName = value.slice(0, 60);

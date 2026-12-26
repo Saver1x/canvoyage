@@ -858,17 +858,20 @@ export class CanvasViewBinding {
 		if (!point) return false;
 		const ping = { id: crypto.randomUUID(), x: Math.round(point.x), y: Math.round(point.y), t: Date.now() };
 		this.sync.awareness.setLocalStateField(CANVAS_PING_FIELD, ping);
-		this.showPing(ping.x, ping.y, this.deps.presenceUser()?.color ?? "#e03131");
+		const user = this.deps.presenceUser();
+		this.showPing(ping.x, ping.y, user?.color ?? "#e03131", user?.name);
 		return true;
 	}
 
-	private showPing(x: number, y: number, color: string): void {
+	private showPing(x: number, y: number, color: string, name?: string): void {
 		const layer = this.canvas.canvasEl;
 		if (!layer) return;
 		const el = layer.createDiv({ cls: "ct-ping" });
 		el.style.left = `${x}px`;
 		el.style.top = `${y}px`;
 		el.style.setProperty("--ct-ping-color", color);
+		// Whose "look here" this is: a ripple alone does not say which of several people sent it.
+		if (name) el.createDiv({ cls: "ct-ping-name", text: name });
 		window.setTimeout(() => el.remove(), 3200);
 	}
 
@@ -889,8 +892,8 @@ export class CanvasViewBinding {
 				if (known === ping.id) continue;
 				this.seenPings.set(clientId, ping.id);
 				if (added.includes(clientId)) continue;
-				const user = (state as { user?: { color?: string } } | undefined)?.user;
-				this.showPing(ping.x, ping.y, user?.color ?? "#e03131");
+				const user = (state as { user?: { color?: string; name?: string } } | undefined)?.user;
+				this.showPing(ping.x, ping.y, user?.color ?? "#e03131", typeof user?.name === "string" ? user.name.slice(0, 60) : undefined);
 			}
 		};
 		awareness.on("change", onChange);

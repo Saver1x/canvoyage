@@ -4,7 +4,7 @@ import { systemClock } from "./core/clock.ts";
 import { consoleLogger } from "./core/log.ts";
 import { createIdbDocStore } from "./core/store/idb-store.ts";
 import type { DocStore, Logger } from "./core/types.ts";
-import { CanvasBinder, inspectCanvasInternals } from "./obsidian/canvas-binder.ts";
+import { CanvasBinder, inspectCanvasInternals, type CanvasViewBinding } from "./obsidian/canvas-binder.ts";
 import { ObsidianHost } from "./obsidian/host.ts";
 import { setLanguage, tr } from "./obsidian/lang.ts";
 import { probeEmbeddedHosting } from "./obsidian/host/probe.ts";
@@ -32,10 +32,13 @@ export default class CanvoyagePlugin extends Plugin {
 	markdownBinder!: MarkdownBinder;
 	private statusEl: HTMLElement | null = null;
 	private refreshTimer: number | null = null;
+	private boundForPanel: CanvasViewBinding | null = null;
 	private unloaded = false;
 
 	async onload(): Promise<void> {
-		this.data = normalizeData(await this.loadData());
+		const stored = await this.loadData();
+		const firstRun = stored === null || stored === undefined;
+		this.data = normalizeData(stored);
 		setLanguage(this.data.settings.language);
 		const verbose = () => this.data.settings.debug;
 		const base = consoleLogger("[canvoyage]");
@@ -103,6 +106,8 @@ export default class CanvoyagePlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			// A look at the latest release on GitHub: not at once at start-up, then every few hours (it only goes out once a day).
 			// (If Obsidian turned the plugin off before the layout was ready, no timer is started: nothing would stop it.)
+			// The very first time, show the panel: the ribbon (with our icon) is hidden by default in new Obsidian versions.
+			if (firstRun && !this.unloaded) void this.welcome().catch((error) => this.log.warn("could not open the panel", error));
 			if (!this.unloaded) {
 				const first = window.setTimeout(() => void this.updates.maybeCheck().catch(() => undefined), 20000);
 				this.register(() => window.clearTimeout(first));
@@ -165,6 +170,12 @@ export default class CanvoyagePlugin extends Plugin {
 			try {
 				this.canvasBinder.refresh();
 				this.markdownBinder.refresh();
+				// The panel offers "Follow" only while a shared canvas is bound: tell it when that changes (binding happens after the panel drew).
+				const binding = this.canvasBinder.activeBinding();
+				if (binding !== this.boundForPanel) {
+					this.boundForPanel = binding;
+					this.refreshPanel();
+				}
 			} catch (error) {
 				this.log.error("refresh failed", error);
 			}
@@ -174,6 +185,13 @@ export default class CanvoyagePlugin extends Plugin {
 	// ---------------------------------------------------------------------------------------------
 	// panel and status
 	// ---------------------------------------------------------------------------------------------
+
+	/** First start: the panel opens by itself and says where it is. Saving once makes sure this happens only one time. */
+	private async welcome(): Promise<void> {
+		await this.openPanel();
+		new Notice(tr("Canvoyage: панель открыта справа. Прислали приглашение — нажмите «Присоединиться по ссылке».", "Canvoyage: the panel is on the right. Got an invite? Press \"Join by link\"."), 10000);
+		await this.saveData();
+	}
 
 	async openPanel(): Promise<void> {
 		const { workspace } = this.app;
@@ -206,7 +224,7 @@ export default class CanvoyagePlugin extends Plugin {
 		const others = new Set<string>();
 		for (const rt of online) for (const u of rt.conn.roster) if (u.id !== this.session.user?.id) others.add(u.id);
 		const dot = online.length === runtimes.length ? "●" : online.length > 0 ? "◐" : "○";
-		el.setText(`${dot} CT${others.size > 0 ? ` · ${others.size}` : ""}`);
+		el.setText(`${dot} ${PLUGIN_NAME}${others.size > 0 ? ` · ${others.size}` : ""}`);
 		el.title =
 			online.length === 0
 				? tr("Canvoyage: нет связи с сервером", "Canvoyage: not connected")
@@ -276,7 +294,7 @@ export default class CanvoyagePlugin extends Plugin {
 				return true;
 			},
 		});
-		this.addCommand({ id: "diagnostics", name: tr("Диагностика Canvoyage", "Canvoyage diagnostics"), callback: () => this.runDiagnostics() });
+		this.addCommand({ id: "diagnostics", name: tr("Диагностика", "Diagnostics"), callback: () => this.runDiagnostics() });
 	}
 
 	/**
@@ -342,7 +360,9 @@ export default class CanvoyagePlugin extends Plugin {
 			if (report.fatal.length === 0 && report.degraded.length === 0) lines.push(`  ✔ ${tr("всё для курсоров на месте", "everything cursors need is present")}`);
 		});
 		if (!canvasChecked) lines.push(tr("Откройте любую доску (.canvas) и запустите диагностику ещё раз: проверю её внутренности.", "Open any canvas (.canvas) and run the diagnostics again: I will check its internals."));
-		const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+		// The panel (which runs this) is often the active leaf: look at the note last used in the main area.
+		const recent = this.app.workspace.getMostRecentLeaf()?.view;
+		const active = recent instanceof MarkdownView ? recent : this.app.workspace.getActiveViewOfType(MarkdownView);
 		lines.push(`${tr("Редактор заметок", "Note editor")}: ${active && (active.editor as unknown as { cm?: unknown }).cm ? "✔" : tr("(откройте заметку)", "(open a note)")}`);
 		console.log("[canvoyage] diagnostics\n" + lines.join("\n"));
 		const modal = new Modal(this.app);

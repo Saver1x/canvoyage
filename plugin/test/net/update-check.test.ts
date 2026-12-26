@@ -1,7 +1,7 @@
 // The update reminder: version comparison, GitHub's answer, how often it looks, and that it stays quiet on any problem.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { UPDATE_INTERVAL_MS, dueForCheck, fetchLatestRelease, isNewer, parseLatestRelease, parseVersion } from "../../src/core/update-check.ts";
+import { UPDATE_INTERVAL_MS, dueForCheck, fetchLatestRelease, isNewer, parseLatestRelease, parseVersion, sameReleaseLine } from "../../src/core/update-check.ts";
 import type { HttpRequest, HttpResponse, HttpTransport } from "../../src/core/types.ts";
 
 const json = (status: number, value: unknown): HttpResponse => ({ status, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) });
@@ -11,6 +11,14 @@ describe("update reminder: versions", () => {
 		assert.deepEqual(parseVersion("0.1.0"), [0, 1, 0]);
 		assert.deepEqual(parseVersion("v12.0.345"), [12, 0, 345]);
 		for (const bad of ["", "1.0", "1.0.0.0", "1.0.0-beta", "latest", "v", "1.a.0", "1e3.0.0"]) assert.equal(parseVersion(bad), null, bad);
+	});
+
+	test("sameReleaseLine: patch releases of one minor version belong together", () => {
+		assert.equal(sameReleaseLine("0.1.0", "0.1.7"), true);
+		assert.equal(sameReleaseLine("0.1.0", "0.2.0"), false);
+		assert.equal(sameReleaseLine("1.1.0", "0.1.0"), false);
+		assert.equal(sameReleaseLine("", "0.1.0"), false);
+		assert.equal(sameReleaseLine("fake", "0.1.0"), false);
 	});
 
 	test("isNewer is strict and false for anything odd", () => {
