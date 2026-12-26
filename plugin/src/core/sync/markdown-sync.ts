@@ -21,7 +21,10 @@ export interface MdController extends MarkdownDocSync {
 	materialise(): Promise<void>;
 	/** Current text of the shared note. */
 	text(): string;
-	/** The file is absent or identical to the baseline and no editor owns it: safe to delete when somebody else deleted it. */
+	/**
+	 * The file is absent, or it (and, while an editor is open, the shared text the editor holds) is still what was last agreed
+	 * on: deleting it loses nothing of this user's, so it is safe when somebody else deleted it.
+	 */
 	unmodifiedOnDisk(): Promise<boolean>;
 	/** The shared text differs from the baseline: somebody (or this user) changed the note since disk and doc last agreed. */
 	docChangedSinceBaseline(): boolean;
@@ -278,11 +281,12 @@ export function createMarkdownSync(env: FileEnv, fileId: string, vaultPath: stri
 		},
 		unmodifiedOnDisk() {
 			return core.run(async () => {
-				if (core.viewOwned) return false;
 				const disk = await readDisk();
 				if (disk === null) return true;
 				const base = baselineText();
-				return base !== null && disk === base;
+				if (base === null || disk !== base) return false;
+				// An open editor is bound to the shared text: whatever it holds and has not saved yet is in there.
+				return !core.viewOwned || ytext.toString() === base;
 			});
 		},
 	};

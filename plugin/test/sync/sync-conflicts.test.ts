@@ -150,6 +150,58 @@ test("a remote delete removes an unmodified file (recoverably) but never a modif
 	}
 });
 
+test("a file that is open in an editor is deleted like any other when its user changed nothing", async () => {
+	const board = canvasFileText({ nodes: [textNode("c1", "card", 0, 0)], edges: [] });
+	const { p, alice, bob } = await pair({ "n.md": "line\n", "board.canvas": board });
+	try {
+		const md = bob.sync.markdown("n.md")!;
+		const canvas = bob.sync.canvas("board.canvas")!;
+		await md.attachView("line\n");
+		await canvas.attachView(null);
+		// somebody else edits the open note: the editor shows the change and saves it a moment later
+		alice.host.external.write("n.md", "line\nfrom alice\n");
+		await p.settle();
+		bob.host.external.write("n.md", md.ytext.toString());
+		await p.settle();
+		alice.host.external.delete("n.md");
+		alice.host.external.delete("board.canvas");
+		await p.settle();
+		for (const path of ["n.md", "board.canvas"]) {
+			assert.equal(bob.text(path), null, `${path} is gone for the person who has it open`);
+			assert.ok(bob.host.trashed.some((t) => t.path === path), `${path} went to the trash`);
+			assert.equal(alice.text(path), null, `${path} was not brought back`);
+		}
+		assert.equal(bob.sync.issues().some((i) => /restored/.test(i.message)), false);
+		assert.equal(bob.sync.index.list().length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("typing that only the open editor holds keeps a file somebody else deleted", async () => {
+	const { p, alice, bob } = await pair({ "n.md": "line\n" });
+	try {
+		const md = bob.sync.markdown("n.md")!;
+		await md.attachView("line\n");
+		bob.disconnect();
+		await p.settle();
+		alice.host.external.delete("n.md");
+		await p.settle();
+		md.ytext.insert(md.ytext.length, "typed, not saved yet\n"); // Obsidian saves a moment after the last keystroke
+		bob.reconnect();
+		await p.settle();
+		assert.equal(bob.host.trashed.some((t) => t.path === "n.md"), false);
+		assert.equal(md.ytext.toString(), "line\ntyped, not saved yet\n");
+		assert.equal(bob.sync.index.list().filter((e) => e.path === "n.md").length, 1, "the deletion was undone");
+		bob.host.external.write("n.md", md.ytext.toString());
+		md.detachView();
+		await p.settle();
+		assert.equal(alice.text("n.md"), "line\ntyped, not saved yet\n");
+	} finally {
+		await p.close();
+	}
+});
+
 test("a remote delete that has to wait for the document never trashes an edit made meanwhile", async () => {
 	const { p, alice, bob } = await pair({ "n.md": "line\n" });
 	try {

@@ -35,7 +35,10 @@ export interface CanvasController extends CanvasDocSync {
 	materialise(): Promise<void>;
 	/** Current shared data in project-relative form. */
 	sharedData(): CanvasJson;
-	/** The file is absent or identical to the baseline and no view owns it: safe to delete when somebody else deleted it. */
+	/**
+	 * The file is absent, or it (and, while a view is open, the shared canvas the view shows) is still what was last agreed on:
+	 * deleting it loses nothing of this user's, so it is safe when somebody else deleted it.
+	 */
 	unmodifiedOnDisk(): Promise<boolean>;
 	/** The shared canvas differs from the baseline: somebody (or this user) changed it since disk and doc last agreed. */
 	docChangedSinceBaseline(): boolean;
@@ -464,12 +467,13 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 		},
 		unmodifiedOnDisk() {
 			return core.run(async () => {
-				if (core.viewOwned) return false;
 				const text = await readDiskText();
 				if (text === null) return true;
 				const parsed = parseCanvasJson(text);
 				const base = baselineData();
-				return parsed !== null && base !== null && areCanvasDataEqual(toShared(parsed), base);
+				if (parsed === null || base === null || !areCanvasDataEqual(toShared(parsed), base)) return false;
+				// An open canvas view hands its changes to the shared doc as they happen: they are in there before the file has them.
+				return !core.viewOwned || areCanvasDataEqual(exportCanvas(ydoc), base);
 			});
 		},
 	};
