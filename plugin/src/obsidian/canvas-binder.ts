@@ -4,13 +4,14 @@
 // views, binding text cards to Y.Text) is adapted from Relay (https://github.com/No-Instructions/Relay, MIT,
 // Copyright (c) 2024 No Instructions, LLC): src/CanvasPlugin.ts. The single-writer rule and the merge policy come from the core.
 import { Notice, TFile, type App } from "obsidian";
+import * as Y from "yjs";
 import type { EditorView } from "@codemirror/view";
-import { areCanvasDataEqual, parseCanvasJson, viewDataBelongsToFile, type CanvasJson } from "../../../shared/canvas-data.ts";
+import { areCanvasDataEqual, areObjectsEqual, parseCanvasJson, viewDataBelongsToFile, type CanvasJson } from "../../../shared/canvas-data.ts";
 import { kindForPath, sniffFile, toProjectPath, toVaultPath, withSuffix } from "../../../shared/files.ts";
 import { sha256Hex } from "../../../shared/hash.ts";
 import { colorForId, type PublicUser } from "../../../shared/protocol.ts";
 import { applyTextChanges, diffTextChanges, mergeText } from "../../../shared/text-diff.ts";
-import type { CanvasChange, CanvasDocSync, Host, Logger, Unsub } from "../core/types.ts";
+import { ORIGIN_VIEW, type CanvasChange, type CanvasDocSync, type Host, type Logger, type Unsub } from "../core/types.ts";
 import { tr } from "./lang.ts";
 import {
 	CANVAS_PING_FIELD,
@@ -25,7 +26,7 @@ import {
 	type ObsidianCanvas,
 	type PresenceHost,
 } from "../vendor/relay/index.ts";
-import { bindLiveNode, syncDispatchAnnotations, type LiveNodeHandle } from "./card-binding.ts";
+import { LiveNodePluginValue, bindLiveNode, syncDispatchAnnotations, type LiveNodeHandle } from "./card-binding.ts";
 import type { ProjectRuntime } from "./projects.ts";
 import type { PluginSettings } from "./settings.ts";
 
@@ -63,6 +64,33 @@ function viewJson(canvas: ObsidianCanvas): CanvasJson {
  */
 const holders = new WeakMap<object, number>();
 
+/** One undo history per shared canvas, shared by the panes that show it. It holds this person's own changes only. */
+const histories = new WeakMap<object, { manager: Y.UndoManager; users: number }>();
+
+function acquireHistory(sync: CanvasDocSync): Y.UndoManager {
+	let entry = histories.get(sync);
+	if (!entry) {
+		const manager = new Y.UndoManager(sync.ydoc, {
+			// what the view saves after the person changed something, and what they type into a card
+			trackedOrigins: new Set<unknown>([ORIGIN_VIEW, LiveNodePluginValue]),
+			captureTimeout: 600,
+			// A save that changed nothing must not become a step, and must not throw away what can be redone.
+			captureTransaction: (transaction) => transaction.changed.size > 0,
+		});
+		entry = { manager, users: 0 };
+		histories.set(sync, entry);
+	}
+	entry.users++;
+	return entry.manager;
+}
+
+function releaseHistory(sync: CanvasDocSync): void {
+	const entry = histories.get(sync);
+	if (!entry || --entry.users > 0) return;
+	histories.delete(sync);
+	entry.manager.destroy();
+}
+
 /** Adoption only ever looks at files that were created a moment ago: what a paste or a drop creates. */
 const FRESH_FILE_MS = 3 * 60 * 1000;
 
@@ -81,6 +109,7 @@ export class CanvasViewBinding {
 	private unsubs: Unsub[] = [];
 	private owned = false;
 	private ready = false;
+	private undoInstalled = false;
 	private destroyed = false;
 	private reconciling = false;
 	private reconcileAgain = false;
@@ -205,19 +234,91 @@ export class CanvasViewBinding {
 	 */
 	private saveHooks(): Record<string, unknown> {
 		const owner = () => this;
-		const after = (name: string) => (old: (...args: unknown[]) => unknown) =>
+		const after = (name: string, look = () => owner().onViewSaved()) => (old: (...args: unknown[]) => unknown) =>
 			function (this: unknown, ...args: unknown[]) {
 				const res = old.apply(this, args);
 				try {
-					owner().onViewSaved();
+					look();
 				} catch (error) {
 					owner().deps.log.error(`${name} hook failed`, error);
 				}
 				return res;
 			};
 		const hooks: Record<string, unknown> = { requestSave: after("requestSave"), applyHistory: after("applyHistory") };
-		if (typeof (this.canvas as unknown as { overrideHistory?: unknown }).overrideHistory === "function") hooks.overrideHistory = after("overrideHistory");
+		if (typeof (this.canvas as unknown as { overrideHistory?: unknown }).overrideHistory === "function") {
+			// Obsidian corrects a card by itself (a picture that finished loading): nothing the person would want to take back.
+			hooks.overrideHistory = after("overrideHistory", () => owner().notUndoable(() => owner().onViewSaved()));
+		}
 		return hooks;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// undo: Ctrl+Z takes back this person's own changes, never somebody else's
+	// ------------------------------------------------------------------------------------------
+
+	/**
+	 * Obsidian's canvas history keeps whole snapshots. Going back to a snapshot from before somebody else's change would delete
+	 * what they made, for everyone, so on a shared canvas undo and redo use a history of this person's own edits instead.
+	 */
+	private installUndo(): void {
+		if (this.undoInstalled || this.destroyed) return;
+		const canvas = this.canvas as unknown as {
+			undo?: () => void;
+			redo?: () => void;
+			history?: { canUndo?: () => boolean; canRedo?: () => boolean };
+			updateHistoryUI?: () => void;
+		};
+		if (typeof canvas.undo !== "function" || typeof canvas.redo !== "function") return;
+		this.undoInstalled = true;
+		const manager = acquireHistory(this.sync);
+		const refresh = () => {
+			try {
+				canvas.updateHistoryUI?.();
+			} catch (error) {
+				this.log("could not refresh the undo buttons", error);
+			}
+		};
+		const owner = () => this;
+		const step = (run: () => void) => (old: (...args: unknown[]) => unknown) =>
+			function (this: unknown, ...args: unknown[]) {
+				const self = owner();
+				if (self.stale()) return old.apply(this, args);
+				if (self.sync.canWrite) run();
+				refresh();
+				return undefined;
+			};
+		const patcher = getPatcher();
+		const unpatch = [patcher.patch(canvas, { undo: step(() => manager.undo()), redo: step(() => manager.redo()) })];
+		const history = canvas.history;
+		if (history && typeof history.canUndo === "function" && typeof history.canRedo === "function") {
+			unpatch.push(patcher.patch(history, { canUndo: () => () => manager.canUndo(), canRedo: () => () => manager.canRedo() }));
+		}
+		manager.on("stack-item-added", refresh);
+		manager.on("stack-item-popped", refresh);
+		this.unsubs.push(() => {
+			for (const off of unpatch) off();
+			manager.off("stack-item-added", refresh);
+			manager.off("stack-item-popped", refresh);
+			releaseHistory(this.sync);
+			refresh();
+		});
+		refresh();
+	}
+
+	/** Runs a save of the view that is not this person's doing (it shows what arrived): it must not become an undo step. */
+	private notUndoable<T>(run: () => T): T {
+		const tracked = histories.get(this.sync)?.manager.trackedOrigins;
+		if (!tracked?.has(ORIGIN_VIEW)) return run();
+		tracked.delete(ORIGIN_VIEW);
+		try {
+			return run();
+		} finally {
+			tracked.add(ORIGIN_VIEW);
+		}
+	}
+
+	private saveReceived(): void {
+		this.notUndoable(() => this.canvas.requestSave());
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -433,7 +534,8 @@ export class CanvasViewBinding {
 			edges: current.edges,
 		};
 		this.importData(rewritten);
-		this.canvas.requestSave();
+		// Not a step of its own: undoing it would point the card back at a file the others do not have.
+		this.saveReceived();
 		for (const path of trash) {
 			const file = this.deps.app.vault.getAbstractFileByPath(path);
 			if (file instanceof TFile) void this.deps.app.fileManager.trashFile(file).catch(() => undefined);
@@ -457,7 +559,7 @@ export class CanvasViewBinding {
 				if (!areCanvasDataEqual(before, this.currentViewData())) continue;
 				if (merged) {
 					this.importData(merged);
-					this.canvas.requestSave();
+					this.saveReceived();
 				}
 				this.ready = true;
 				break;
@@ -465,9 +567,10 @@ export class CanvasViewBinding {
 			if (this.needsImport) {
 				this.needsImport = false;
 				this.importData(this.sync.exportData());
-				this.canvas.requestSave();
+				this.saveReceived();
 			}
 			if (this.ready) {
+				this.installUndo();
 				for (const node of this.canvas.nodes.values()) this.adoptEmbed(node);
 				this.scheduleAdoption(this.currentViewData());
 			}
@@ -502,7 +605,7 @@ export class CanvasViewBinding {
 		this.adoptionSaveQueued = true;
 		void Promise.resolve().then(() => {
 			this.adoptionSaveQueued = false;
-			if (!this.destroyed) this.canvas.requestSave();
+			if (!this.destroyed) this.saveReceived();
 		});
 	}
 
@@ -538,8 +641,9 @@ export class CanvasViewBinding {
 				const data = nodes.get(id);
 				const node = this.canvas.nodes.get(id);
 				if (!data || !node || data.type !== "text") return false;
+				// Compared both ways: a field that was taken away (a colour set back to the default) is a change as well.
 				const current = node.getData() as unknown as Record<string, unknown>;
-				return Object.keys(data).every((key) => key === "text" || JSON.stringify(current[key]) === JSON.stringify((data as Record<string, unknown>)[key]));
+				return areObjectsEqual({ ...current, text: undefined }, { ...data, text: undefined });
 			});
 		if (textOnly) {
 			let adopted = false;
@@ -552,10 +656,10 @@ export class CanvasViewBinding {
 				}
 			}
 			if (adopted) this.requestSaveAfterAdoption();
-			else this.canvas.requestSave();
+			else this.saveReceived();
 		} else {
 			this.importData(change.data);
-			this.canvas.requestSave();
+			this.saveReceived();
 			for (const id of change.nodeIds) {
 				const node = this.canvas.nodes.get(id);
 				if (node) {
@@ -870,10 +974,14 @@ export class CanvasViewBinding {
 				/* ignore */
 			}
 		};
+		// every click or drag starts a new undo step, however quickly it follows the last one
+		const onDown = () => histories.get(this.sync)?.manager.stopCapturing();
 		wrapper.addEventListener("pointermove", onMove);
+		wrapper.addEventListener("pointerdown", onDown, true);
 		wrapper.addEventListener("dblclick", onDouble, true);
 		this.unsubs.push(() => {
 			wrapper.removeEventListener("pointermove", onMove);
+			wrapper.removeEventListener("pointerdown", onDown, true);
 			wrapper.removeEventListener("dblclick", onDouble, true);
 		});
 	}

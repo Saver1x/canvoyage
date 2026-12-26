@@ -344,4 +344,6 @@ export const ORIGIN_REMOTE = Symbol.for("canvoyage.remote");
 export const ORIGIN_STORE = Symbol.for("canvoyage.store");
 export const ORIGIN_DISK = Symbol.for("canvoyage.disk");
 export const ORIGIN_VIEW = Symbol.for("canvoyage.view");
+/** A view being merged in as it opens or reloads a file: not echoed back to it, and not something the person did (no undo step). */
+export const ORIGIN_VIEW_MERGE = Symbol.for("canvoyage.view-merge");
 export const ORIGIN_ENGINE = Symbol.for("canvoyage.engine");

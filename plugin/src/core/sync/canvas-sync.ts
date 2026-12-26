@@ -2,7 +2,7 @@
 // shared doc and the `.canvas` file equal, hands merged data to an attached view and publishes the view's data.
 import * as Y from "yjs";
 import type { CanvasChange, CanvasDocSync } from "../types.ts";
-import { ORIGIN_DISK, ORIGIN_REMOTE, ORIGIN_VIEW } from "../types.ts";
+import { ORIGIN_DISK, ORIGIN_REMOTE, ORIGIN_VIEW, ORIGIN_VIEW_MERGE } from "../types.ts";
 import type { CanvasJson, CanvasNodeJson } from "../../../../shared/canvas-data.ts";
 import {
 	CANVAS_TEXT_PREFIX,
@@ -320,14 +320,15 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 
 	function onTransaction(transaction: Y.Transaction): void {
 		if (transaction.changed.size === 0) return;
+		const fromView = transaction.origin === ORIGIN_VIEW || transaction.origin === ORIGIN_VIEW_MERGE;
 		if (transaction.origin !== ORIGIN_DISK) {
 			if (core.viewOwned) {
-				if (transaction.local && transaction.origin !== ORIGIN_VIEW) env.touched(fileId);
+				if (transaction.local && !fromView) env.touched(fileId);
 			} else {
 				core.scheduleDocWrite();
 			}
 		}
-		if (transaction.origin === ORIGIN_VIEW || listeners.size === 0) return;
+		if (fromView || listeners.size === 0) return;
 		const nodes = canvasNodes(ydoc);
 		const edges = canvasEdges(ydoc);
 		let any = false;
@@ -419,7 +420,7 @@ export function createCanvasSync(env: FileEnv, fileId: string, vaultPath: string
 							}
 						}
 						if (!areCanvasDataEqual(merged, doc)) {
-							applyToDoc(merged, ORIGIN_VIEW, doc);
+							applyToDoc(merged, ORIGIN_VIEW_MERGE, doc);
 							env.touched(fileId);
 						}
 					}

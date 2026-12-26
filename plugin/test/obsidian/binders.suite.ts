@@ -137,8 +137,37 @@ class FakeCanvas {
 		this.edges.clear();
 		for (const e of data.edges) this.edges.set(e.id, { ...e });
 	}
+	/** Obsidian's canvas history: a whole snapshot per save; undo goes back to the previous one. */
+	history = {
+		data: [] as CanvasJson[],
+		current: -1,
+		canUndo(): boolean {
+			return this.current > 0;
+		},
+		canRedo(): boolean {
+			return this.current < this.data.length - 1;
+		},
+	};
+	buttons = { undo: false, redo: false };
 	requestSave(): void {
 		this.saves++;
+		this.history.data.splice(this.history.current + 1);
+		this.history.data.push(JSON.parse(JSON.stringify(this.getData())) as CanvasJson);
+		this.history.current = this.history.data.length - 1;
+		this.updateHistoryUI();
+	}
+	undo(): void {
+		if (this.history.canUndo()) this.applyHistory(this.history.data[--this.history.current]);
+	}
+	redo(): void {
+		if (this.history.canRedo()) this.applyHistory(this.history.data[++this.history.current]);
+	}
+	updateHistoryUI(): void {
+		this.buttons = { undo: this.history.canUndo(), redo: this.history.canRedo() };
+	}
+	/** A click or the start of a drag on the canvas. */
+	press(): void {
+		for (const fn of (this.wrapperEl.listeners as Record<string, Array<() => void>>).pointerdown ?? []) fn();
 	}
 	markMoved(): void {}
 	markDirty(): void {}
@@ -272,6 +301,111 @@ describe("canvas binder with a fake canvas against the real engine", () => {
 		await r.project.settle();
 		assert.equal(r.bob.host.writesTo("Q/board.canvas"), before, "no engine write while the view owns the file");
 		assert.equal(r.canvas.nodes.get("n1")!.text, "changed by alice", "the change reached the view instead");
+	});
+
+	/** Alice adds a card to the board; it reaches Bob's open canvas. */
+	async function aliceAddsCard(r: Rig, id: string): Promise<void> {
+		const board = aliceBoard(r);
+		board.nodes.push({ id, type: "text", text: "from alice", x: 600, y: 0, width: 200, height: 60 });
+		r.alice.host.external.write("P/board.canvas", formatCanvasData(board));
+		await r.project.settle();
+		assert.ok(r.canvas.nodes.has(id), "alice's card reached bob's canvas");
+	}
+
+	test("Ctrl+Z on a shared canvas takes back only this person's changes, never the others'", async () => {
+		const r = await makeRig();
+		r.canvas.press();
+		r.canvas.nodes.get("n1")!.x = 777;
+		r.canvas.requestSave();
+		await r.project.settle();
+		await aliceAddsCard(r, "a1");
+
+		r.canvas.undo();
+		await r.project.settle();
+		assert.equal(r.canvas.nodes.get("n1")!.x, 0, "bob's move is taken back");
+		assert.ok(r.canvas.nodes.has("a1"), "alice's card stays on bob's canvas");
+		assert.equal(aliceBoard(r).nodes.find((n) => n.id === "n1")!.x, 0);
+		assert.ok(aliceBoard(r).nodes.some((n) => n.id === "a1"), "and in alice's file");
+		assert.equal(r.canvas.buttons.undo, false, "nothing of bob's is left to take back");
+		assert.equal(r.canvas.buttons.redo, true);
+
+		r.canvas.redo();
+		await r.project.settle();
+		assert.equal(r.canvas.nodes.get("n1")!.x, 777);
+		assert.equal(aliceBoard(r).nodes.find((n) => n.id === "n1")!.x, 777);
+		assert.ok(r.canvas.nodes.has("a1"));
+	});
+
+	test("what only arrived from the others is nothing to undo, and saving it does not throw away redo", async () => {
+		const r = await makeRig();
+		await aliceAddsCard(r, "a1");
+		assert.equal(r.canvas.buttons.undo, false);
+		r.canvas.undo();
+		await r.project.settle();
+		assert.ok(aliceBoard(r).nodes.some((n) => n.id === "a1"), "alice's card was not undone");
+
+		r.canvas.press();
+		r.canvas.nodes.get("n2")!.color = "3";
+		r.canvas.requestSave();
+		await r.project.settle();
+		r.canvas.undo();
+		await r.project.settle();
+		r.canvas.requestSave(); // a save that changes nothing, as Obsidian does now and then
+		await aliceAddsCard(r, "a2");
+		assert.equal(r.canvas.buttons.redo, true, "redo survived");
+		r.canvas.redo();
+		await r.project.settle();
+		assert.equal(aliceBoard(r).nodes.find((n) => n.id === "n2")!.color, "3");
+		assert.ok(aliceBoard(r).nodes.some((n) => n.id === "a2"));
+	});
+
+	test("each press on the canvas is its own undo step, and removing the binding gives Obsidian's undo back", async () => {
+		const r = await makeRig();
+		r.canvas.press();
+		r.canvas.nodes.get("n1")!.x = 50;
+		r.canvas.requestSave();
+		r.canvas.press();
+		r.canvas.nodes.get("n2")!.x = 350;
+		r.canvas.requestSave();
+		await r.project.settle();
+		r.canvas.undo();
+		await r.project.settle();
+		assert.equal(r.canvas.nodes.get("n2")!.x, 300, "the last step only");
+		assert.equal(r.canvas.nodes.get("n1")!.x, 50);
+		r.binding.destroy();
+		assert.equal(Object.hasOwn(r.canvas, "undo"), false, "the canvas has its own undo again");
+		r.canvas.history.current = 0;
+		assert.equal(r.canvas.history.canUndo(), false, "and its own idea of what can be undone");
+	});
+
+	test("a viewer cannot change the canvas with Ctrl+Z", async () => {
+		const r = await makeRig("viewer");
+		r.canvas.nodes.get("n1")!.x = 5;
+		r.canvas.requestSave();
+		await aliceAddsCard(r, "a1");
+		r.canvas.undo();
+		await r.project.settle();
+		assert.ok(r.canvas.nodes.has("a1"));
+		assert.equal(aliceBoard(r).nodes.find((n) => n.id === "n1")!.x, 0, "nothing was published");
+	});
+
+	test("a colour taken off a card disappears for the others too, and their next save does not bring it back", async () => {
+		const r = await makeRig();
+		const painted = aliceBoard(r);
+		painted.nodes.find((n) => n.id === "n1")!.color = "3";
+		r.alice.host.external.write("P/board.canvas", formatCanvasData(painted));
+		await r.project.settle();
+		assert.equal(r.canvas.nodes.get("n1")!.color, "3");
+
+		const plain = aliceBoard(r);
+		delete plain.nodes.find((n) => n.id === "n1")!.color;
+		r.alice.host.external.write("P/board.canvas", formatCanvasData(plain));
+		await r.project.settle();
+		assert.equal(r.canvas.nodes.get("n1")!.color, undefined, "bob's card lost the colour as well");
+
+		r.canvas.requestSave();
+		await r.project.settle();
+		assert.equal(aliceBoard(r).nodes.find((n) => n.id === "n1")!.color, undefined);
 	});
 
 	test("a save in the view reaches the other person's file", async () => {
