@@ -1,0 +1,274 @@
+/* Canvoyage */
+
+/* ---- Canvas presence: adapted from Relay (MIT, Copyright (c) 2024 No Instructions, LLC), styles.css ---- */
+canvas.relay-canvas-presence {
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
+	z-index: 100000;
+}
+
+.canvas-node.relay-peer-is-focused .canvas-node-container,
+.canvas-node.relay-peer-is-selected .canvas-node-container {
+	border-color: var(--relay-presence-color);
+	box-shadow:
+		var(--shadow-stationary),
+		0 0 0 2px var(--relay-presence-color);
+}
+
+.canvas-edges g.relay-peer-is-focused path.canvas-display-path {
+	stroke: var(--relay-presence-color);
+	stroke-width: calc(5.5px * var(--zoom-multiplier));
+}
+
+.canvas-edges g.relay-peer-is-focused path.canvas-interaction-path {
+	stroke: color-mix(in oklch, var(--relay-presence-color) 15%, transparent);
+}
+
+.canvas-edges g.relay-peer-is-focused polygon.canvas-path-end {
+	stroke: var(--relay-presence-color);
+	fill: var(--relay-presence-color);
+}
+
+.canvas-node.relay-peer-is-dragging .canvas-node-container {
+	box-shadow: var(--shadow-drag);
+}
+
+.canvas-node.relay-peer-is-focused.relay-peer-is-dragging .canvas-node-container,
+.canvas-node.relay-peer-is-selected.relay-peer-is-dragging .canvas-node-container {
+	box-shadow:
+		var(--shadow-drag),
+		0 0 0 2px var(--relay-presence-color);
+}
+
+.canvas-edges g.relay-presence-edge,
+.canvas-edges g.relay-presence-edge * {
+	pointer-events: none !important;
+}
+
+/* ---- Canvoyage: markers on the canvas ---- */
+
+/* Somebody else changed this card a moment ago. */
+.canvas-node.ct-recent .canvas-node-container {
+	box-shadow:
+		var(--shadow-stationary),
+		0 0 0 2px var(--ct-author-color, var(--interactive-accent));
+	transition: box-shadow 0.4s ease;
+}
+
+/* "Look here": a ripple at a canvas position (Alt + double-click). */
+.ct-ping {
+	position: absolute;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+	z-index: 100001;
+}
+.ct-ping::before,
+.ct-ping::after {
+	content: "";
+	position: absolute;
+	left: -40px;
+	top: -40px;
+	width: 80px;
+	height: 80px;
+	border-radius: 50%;
+	border: 4px solid var(--ct-ping-color, #e03131);
+	opacity: 0;
+	animation: ct-ping 1.6s ease-out 2;
+}
+.ct-ping::after {
+	animation-delay: 0.5s;
+}
+@keyframes ct-ping {
+	0% {
+		transform: scale(0.2);
+		opacity: 0.95;
+	}
+	100% {
+		transform: scale(2.2);
+		opacity: 0;
+	}
+}
+
+/* Hide other people's cursors in notes and canvases (settings toggle). */
+body.ct-hide-cursors .cm-ySelectionCaret,
+body.ct-hide-cursors .cm-ySelectionInfo,
+body.ct-hide-cursors canvas.relay-canvas-presence {
+	display: none !important;
+}
+
+/* ---- Status bar ---- */
+.ct-status {
+	cursor: pointer;
+	white-space: nowrap;
+}
+.ct-status.ct-offline {
+	color: var(--text-faint);
+}
+
+/* ---- Panel ---- */
+.ct-panel {
+	padding: var(--size-4-3);
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-3);
+}
+.ct-header h4 {
+	margin: 0;
+}
+.ct-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	padding-bottom: var(--size-4-3);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+.ct-section-title {
+	font-weight: var(--font-semibold);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.ct-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	align-items: center;
+}
+.ct-item {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+.ct-grow {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ct-muted {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	overflow-wrap: anywhere;
+}
+.ct-warn {
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+	overflow-wrap: anywhere;
+}
+.ct-info {
+	color: var(--text-normal);
+	margin: var(--size-4-2) 0;
+}
+.ct-input {
+	flex: 1 1 140px;
+	min-width: 0;
+}
+.ct-btn {
+	font-size: var(--font-ui-small);
+	padding: var(--size-2-2) var(--size-4-2);
+}
+.ct-chip {
+	display: inline-block;
+	padding: 0 var(--size-4-2);
+	margin-left: var(--size-4-1);
+	border-radius: var(--radius-m);
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.ct-state-idle {
+	color: var(--color-green);
+}
+.ct-state-offline,
+.ct-state-error {
+	color: var(--text-error);
+}
+.ct-state-syncing,
+.ct-state-starting {
+	color: var(--color-orange);
+}
+.ct-project {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-1);
+	padding: var(--size-4-2);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+}
+.ct-project-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.ct-project-name {
+	font-weight: var(--font-semibold);
+}
+.ct-activity {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	overflow-wrap: anywhere;
+}
+.ct-avatar {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 50%;
+	border: 2px solid var(--background-modifier-border);
+	overflow: hidden;
+	color: #fff;
+	font-size: 11px;
+	font-weight: var(--font-semibold);
+}
+.ct-avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+/* ---- Modals ---- */
+.ct-modal {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+}
+.ct-modal.ct-wide {
+	min-width: min(640px, 90vw);
+}
+.ct-code {
+	font-family: var(--font-monospace);
+	font-size: 2em;
+	letter-spacing: 0.15em;
+	text-align: center;
+	padding: var(--size-4-3);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+	user-select: all;
+}
+.ct-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	max-height: 260px;
+	overflow-y: auto;
+}
+.ct-preview pre {
+	max-height: 280px;
+	overflow: auto;
+	white-space: pre-wrap;
+	background: var(--background-secondary);
+	padding: var(--size-4-2);
+	border-radius: var(--radius-m);
+}
+
+/* Confirmation dialogs list things on separate lines (the files about to be published, the folder and its contents). */
+.ct-confirm-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	margin-bottom: var(--size-4-3);
+}

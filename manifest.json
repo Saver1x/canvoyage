@@ -1,0 +1,9 @@
+{
+	"id": "canvoyage",
+	"name": "Canvoyage",
+	"version": "0.1.0",
+	"minAppVersion": "1.11.4",
+	"description": "Edit canvases and notes together in real time: live cursors, images, friends. Works with your own server.",
+	"author": "Canvoyage",
+	"isDesktopOnly": true
+}

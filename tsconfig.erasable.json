@@ -1,0 +1,8 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"erasableSyntaxOnly": true
+	},
+	"include": ["shared/**/*.ts", "server/**/*.ts", "plugin/src/core/**/*.ts", "plugin/test/**/*.ts"],
+	"exclude": ["node_modules", "dist", "reference", "tmp", "_backups"]
+}

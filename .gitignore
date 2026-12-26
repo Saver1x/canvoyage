@@ -1,0 +1,39 @@
+# Canvoyage: что не должно попадать в git
+
+# зависимости и сборка
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# данные и секреты сервера
+data/
+data-dev/
+*.sqlite
+*.sqlite3
+*.db
+.env
+.env.*
+*.pem
+*.key
+secret*
+admin-token*
+
+# резервные копии vault и чужой код только для чтения (на нём личные данные и чужая лицензия)
+_backups/
+reference/
+
+# локальные инструменты и временные файлы
+tools/
+tmp/
+*.log
+.vscode/
+
+# a throw-away second vault for trying the plugin as another person
+_testvault*/
+
+# own settings of the local test server
+scripts/dev-settings.cmd
+
+# own notes, laptop journal and backups: never in git
+notes/
